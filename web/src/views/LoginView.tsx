@@ -1,41 +1,36 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
-import { HeroArt, Icon } from '../components/LandingArt'
 import type { AccessStatus } from '../types'
 
 const FEATURES = [
   {
-    icon: 'match',
-    title: 'Pooling done properly',
+    title: 'Matching done properly',
     body: 'Same-day matching, the 30-day bed-and-breakfast rule and the Section 104 pool, applied the way HMRC’s manual describes them.',
   },
   {
-    icon: 'explain',
     title: 'Every figure explained',
-    body: 'Open any number and you get the disposals behind it, the exchange rates used, and the box it belongs in.',
+    body: 'Open any number to see the disposals behind it, the exchange rates used, and the box it belongs in.',
   },
   {
-    icon: 'planner',
-    title: 'Plan before 5 April',
-    body: 'What allowance is still unused, what losses are about to expire, and what a disposal today would cost you.',
+    title: 'Planned before 5 April',
+    body: 'What allowance is still unused, which losses are about to expire, and what a sale today would cost.',
   },
   {
-    icon: 'lock',
     title: 'Yours only',
-    body: 'One instance, one owner, an invite list you control. Every uploaded statement is encrypted at rest.',
+    body: 'One instance, one owner, an invite list. Every uploaded statement is encrypted at rest.',
   },
 ] as const
 
 const STEPS = [
   [
     'Upload',
-    'Drop in the CSVs your broker already gives you — Schwab, Freetrade, or a plain bank export.',
+    'The CSVs your broker already gives you — Schwab, Freetrade, Trading 212, or a plain export.',
   ],
   [
     'Reconcile',
-    'The report flags what it can’t be sure of: missing reporting income, PIDs typed as dividends, gaps in coverage.',
+    'The report flags what it can’t be sure of: gaps in coverage, missing reporting income, PIDs filed as dividends.',
   ],
-  ['File', 'Copy the finished figures straight into the SA100 and SA108 boxes on HMRC’s site.'],
+  ['File', 'Copy the finished figures into the SA100 and SA108 boxes on HMRC’s site.'],
 ] as const
 
 export default function LoginView() {
@@ -101,12 +96,10 @@ export default function LoginView() {
 
   return (
     <div className="landing">
-      <div className="landing-glow" aria-hidden="true" />
-
       <header className="landing-nav">
         <span className="landing-brand">
           <img src="/favicon.svg" alt="" className="logo-mark small" />
-          taxes.gerra.sh
+          <span className="wordmark">taxes</span>
         </span>
         <a className="btn" href="/oauth/google/start">
           Sign in
@@ -115,19 +108,11 @@ export default function LoginView() {
 
       <main className="landing-hero">
         <div className="hero-copy">
-          <span className="hero-eyebrow">
-            <span className="hero-dot" />
-            Private instance · UK Self Assessment
-          </span>
-          <h1>
-            Investment tax figures,{' '}
-            {/* the break is dropped on narrow screens — see .hero-copy h1 br */}
-            <br />
-            <em>worked out for you.</em>
-          </h1>
+          <p className="hero-kicker">UK Self Assessment · investment income</p>
+          <h1>Your investment tax, worked out box by box.</h1>
           <p className="hero-sub">
-            Capital gains, dividends, interest and foreign tax credit relief — computed from your
-            own broker statements, box by box, with the workings shown for every single number.
+            Capital gains, dividends, interest and foreign tax credit relief, computed from your own
+            broker statements — with the workings behind every number.
           </p>
 
           <div className="hero-cta">
@@ -250,31 +235,33 @@ export default function LoginView() {
           )}
         </div>
 
-        <div className="hero-art">
-          <HeroArt />
-        </div>
+        <Specimen />
       </main>
 
-      <section className="landing-steps">
-        {STEPS.map(([title, body], i) => (
-          <div className="step" key={title}>
-            <span className="step-no">{String(i + 1).padStart(2, '0')}</span>
-            <h3>{title}</h3>
-            <p>{body}</p>
-          </div>
-        ))}
-      </section>
-
-      <section className="landing-feats">
-        {FEATURES.map((f) => (
-          <div className="feat card" key={f.title}>
-            <span className="feat-badge">
-              <Icon name={f.icon} />
-            </span>
-            <h3>{f.title}</h3>
-            <p>{f.body}</p>
-          </div>
-        ))}
+      <section className="landing-detail">
+        <div>
+          <h2>How it works</h2>
+          <ol className="landing-steps">
+            {STEPS.map(([title, body], i) => (
+              <li key={title}>
+                <span className="step-no">{i + 1}</span>
+                <b>{title}</b>
+                <span>{body}</span>
+              </li>
+            ))}
+          </ol>
+        </div>
+        <div>
+          <h2>What it gets right</h2>
+          <dl className="landing-feats">
+            {FEATURES.map((f) => (
+              <div key={f.title}>
+                <dt>{f.title}</dt>
+                <dd>{f.body}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
       </section>
 
       <footer className="landing-foot">
@@ -282,8 +269,66 @@ export default function LoginView() {
           Built for one household’s tax return. The figures are yours to check — this isn’t tax
           advice.
         </span>
-        <span className="muted">taxes.gerra.sh</span>
+        <span>taxes.gerra.sh</span>
       </footer>
     </div>
+  )
+}
+
+/** A page of the report, typeset: the SA108 summary for a small portfolio, with one
+ *  figure opened to show its workings. It is what the app produces, so it is the
+ *  only picture the page needs. */
+function Specimen() {
+  return (
+    <figure className="specimen" aria-label="An example capital gains summary from the report">
+      <div className="specimen-head">
+        <b>SA108 · Capital gains summary</b>
+        <span className="muted small">2024/25</span>
+      </div>
+      <table>
+        <tbody>
+          <tr>
+            <td className="ref">Box 23</td>
+            <td>Number of disposals</td>
+            <td className="num">3</td>
+          </tr>
+          <tr>
+            <td className="ref">Box 24</td>
+            <td>Disposal proceeds</td>
+            <td className="num">£30,820.00</td>
+          </tr>
+          <tr>
+            <td className="ref">Box 25</td>
+            <td>Allowable costs</td>
+            <td className="num">£26,125.80</td>
+          </tr>
+          <tr className="open">
+            <td className="ref">Box 26</td>
+            <td>Gains in the year, before losses</td>
+            <td className="num">£5,244.10</td>
+          </tr>
+          <tr className="workings">
+            <td />
+            <td colSpan={2}>
+              AZN £4,310.65 against the Section 104 pool, and BP. £933.45 — 300 of the 800 shares
+              sold on 3 Jun were bought back on 18 Jun, so the 30-day rule matches them first.
+            </td>
+          </tr>
+          <tr>
+            <td className="ref">Box 27</td>
+            <td>Losses in the year</td>
+            <td className="num">£549.90</td>
+          </tr>
+        </tbody>
+      </table>
+      <div className="specimen-foot">
+        <span className="muted">
+          Capital gains tax
+          <br />
+          <span className="small">£1,694.20 over the £3,000 exempt amount, at 10%</span>
+        </span>
+        <span className="stat-value">£169.40</span>
+      </div>
+    </figure>
   )
 }

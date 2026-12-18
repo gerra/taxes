@@ -995,15 +995,15 @@ function SARow({ box }: { box: Report['view']['sa_boxes'][number] }) {
   return (
     <>
       <tr className="sa-row" onClick={() => setOpen(!open)}>
-        <td>{box.form}</td>
-        <td>{box.box}</td>
+        <td className="ref">{box.form}</td>
+        <td className="ref">{box.box}</td>
         <td>{box.label}</td>
         <td className="num">
           <b>{display}</b>
         </td>
-        <td>
+        <td className="copy-cell">
           <button
-            className="link"
+            className="link quiet"
             onClick={(e) => {
               e.stopPropagation()
               navigator.clipboard.writeText(copyValue)

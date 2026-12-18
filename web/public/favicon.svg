@@ -1,4 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="17" fill="#F5455C"/>
-  <text x="33" y="46" font-family="Helvetica, Arial, sans-serif" font-size="38" font-weight="800" fill="#FFF8F0" text-anchor="middle">£</text>
+  <style>
+    .tile { fill: #17181b }
+    .ink { fill: #f6f6f4 }
+    .rule { stroke: #f6f6f4 }
+    @media (prefers-color-scheme: dark) {
+      .tile { fill: #ecebe7 }
+      .ink { fill: #121315 }
+      .rule { stroke: #121315 }
+    }
+  </style>
+  <rect class="tile" width="64" height="64" rx="12"/>
+  <path class="rule" d="M15 47h34" stroke-opacity=".4" stroke-width="2"/>
+  <text class="ink" x="32" y="41" font-family="Georgia, 'Times New Roman', serif" font-size="34" font-weight="700" text-anchor="middle">£</text>
 </svg>

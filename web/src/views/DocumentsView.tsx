@@ -416,7 +416,7 @@ function CoverageBar({ coverage }: { coverage: AccountCoverage }) {
         <span>{shortDate(coverage.required.start)}</span>
         <span className="coverage-legend">
           <span>
-            <i style={{ background: 'var(--mint)' }} />
+            <i className="swatch-covered" />
             documents
           </span>
           {coverage.confirmed_empty.length > 0 && (
@@ -426,7 +426,7 @@ function CoverageBar({ coverage }: { coverage: AccountCoverage }) {
             </span>
           )}
           <span>
-            <i style={{ background: 'var(--amber-soft)', border: '1px solid #ead9a8' }} />
+            <i className="swatch-missing" />
             missing
           </span>
         </span>
