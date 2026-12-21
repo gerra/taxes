@@ -4,4 +4,4 @@ PyJWT
 cryptography
 requests
 gunicorn
-cgt-calc @ git+https://github.com/gerra/capital-gains-calculator@gerra
+cgt-calc @ git+https://github.com/gerra/capital-gains-calculator@gerra-next

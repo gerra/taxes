@@ -83,6 +83,9 @@ def _tx_stats(transactions) -> dict:
 # core.coverage.HL_MISSING_NOTES_PREFIX, which clears them again once the notes
 # arrive.
 _HL_NO_NOTE = re.compile(r"Cannot find contract note pdf for transaction (\S+)")
+# cgt-calc reads a contract note's figures but not its date (the CSV row has
+# that). An upload on its own still wants the date, for coverage.
+_HL_NOTE_DATE = re.compile(r"Date[^\d]*(\d{2}/\d{2}/\d{4})", re.IGNORECASE)
 
 # Reports Morgan Stanley and Sharesight recognise only by filename. Uploading
 # anything else silently contributes nothing, so say so at upload time.
@@ -90,6 +93,16 @@ _REQUIRED_FILENAMES = {
     "morgan_stanley_awards": ("Releases Report.csv", "Withdrawals Report.csv"),
     "sharesight": ("All Trades Report*.csv", "Taxable Income Report*.csv"),
 }
+
+
+def _hl_note_date(path: Path) -> date | None:
+    """The trade date printed on an HL contract note, if it can be read."""
+    import pdfplumber
+
+    with pdfplumber.open(path) as pdf:
+        text = "\n".join(page.extract_text() or "" for page in pdf.pages)
+    match = _HL_NOTE_DATE.search(text)
+    return datetime.strptime(match.group(1), "%d/%m/%Y").date() if match else None
 
 
 def _validate_hl(path: Path, warnings: list[str]) -> dict:
@@ -102,7 +115,9 @@ def _validate_hl(path: Path, warnings: list[str]) -> dict:
     from core.coverage import HL_MISSING_NOTES_PREFIX, HL_MISSING_NOTES_SUFFIX
 
     if path.suffix.lower() == ".pdf":
-        pdf = HargreavesLansdownParser._parse_pdf(path)  # noqa: SLF001
+        # Parsed for its figures, which is what refuses a note cgt-calc cannot read.
+        HargreavesLansdownParser._parse_pdf(path)  # noqa: SLF001
+        note_date = _hl_note_date(path)
         reference = path.name.split("_", 1)[0]
         if "_" not in path.name or not reference[1:].isdigit():
             warnings.append(
@@ -110,12 +125,12 @@ def _validate_hl(path: Path, warnings: list[str]) -> dict:
                 "ever match it. Rename a copy to '<reference>_note.pdf' (the reference "
                 "is the CSV's Reference column, e.g. B302087054) and upload that."
             )
-        if pdf.date is None:
+        if note_date is None:
             warnings.append(
                 "No trade date could be read from this contract note; check it is the "
                 "original text PDF from HL rather than a scan or a print-out."
             )
-        day = pdf.date.isoformat() if pdf.date else None
+        day = note_date.isoformat() if note_date else None
         return {"tx_count": 0, "date_min": day, "date_max": day}
 
     missing: list[str] = []
@@ -156,6 +171,46 @@ def _validate_hl(path: Path, warnings: list[str]) -> dict:
     return _tx_stats(transactions)
 
 
+def _validate_schwab_awards(path: Path) -> dict:
+    """Parse a Schwab Equity Awards upload, routed the way cgt-calc routes it.
+
+    The contents decide what it is. An award-price CSV, or a JSON export whose
+    every row is a Lapse, only prices the vests in the main history: its
+    coverage is the vest dates it prices. A complete export is a history of its
+    own and is read as transactions.
+    """
+    import csv
+    import io
+
+    from cgt_calc.parsers.schwab import (
+        SchwabParser,
+        _award_content,
+        _award_prices_from_lines,
+        _is_complete_award_export,
+    )
+    from cgt_calc.parsers.schwab_equity_award_json import (
+        SchwabEquityAwardsParser,
+        lapse_award_prices,
+        lapse_only_rows,
+    )
+
+    content = _award_content(path.read_text(encoding=SchwabParser.encoding))
+    if not _is_complete_award_export(content, path):
+        lines = list(csv.reader(io.StringIO(content)))
+        prices = _award_prices_from_lines(lines, path).award_prices
+    elif (price_only := lapse_only_rows(content, path)) is not None:
+        rows, names = price_only
+        prices = lapse_award_prices(rows, path, names)
+    else:
+        return _tx_stats(SchwabEquityAwardsParser.load_from_file(path))
+    dates = sorted(prices)
+    return {
+        "tx_count": sum(len(v) for v in prices.values()),
+        "date_min": dates[0].isoformat() if dates else None,
+        "date_max": dates[-1].isoformat() if dates else None,
+    }
+
+
 def _check_required_filename(account_type: str, path: Path) -> None:
     """Reject a report whose filename the parser will not recognise."""
     patterns = _REQUIRED_FILENAMES.get(account_type)
@@ -175,8 +230,7 @@ def run_validate(job: dict) -> dict:
     from cgt_calc.parsers.interactive_brokers import InteractiveBrokersParser
     from cgt_calc.parsers.mssb import MSSBParser
     from cgt_calc.parsers.raw import RawParser
-    from cgt_calc.parsers.schwab import AwardPrices, SchwabParser, _read_schwab_awards
-    from cgt_calc.parsers.schwab_equity_award_json import SchwabEquityAwardsJSONParser
+    from cgt_calc.parsers.schwab import AwardPrices, SchwabParser
     from cgt_calc.parsers.sharesight import SharesightParser
     from cgt_calc.parsers.trading212 import Trading212Parser
     from cgt_calc.parsers.vanguard import VanguardParser
@@ -216,17 +270,7 @@ def run_validate(job: dict) -> dict:
         # The library's own "No Schwab Award file provided" is the same fact, said worse.
         handler.messages = [m for m in handler.messages if "schwab award file" not in m.lower()]
     elif account_type == "schwab_awards":
-        if path.suffix.lower() == ".json":
-            transactions = SchwabEquityAwardsJSONParser.load_from_file(path)
-            stats = _tx_stats(transactions)
-        else:
-            prices = _read_schwab_awards(path)
-            dates = sorted(prices.award_prices)
-            stats = {
-                "tx_count": sum(len(v) for v in prices.award_prices.values()),
-                "date_min": dates[0].isoformat() if dates else None,
-                "date_max": dates[-1].isoformat() if dates else None,
-            }
+        stats = _validate_schwab_awards(path)
     elif account_type == "freetrade_gia":
         stats = _tx_stats(FreetradeParser.load_from_file(path))
     elif account_type == "hl_fund_share":
@@ -328,7 +372,7 @@ def detect_exempt_securities(transactions) -> list[dict]:
             continue
         if not (t.isin or "").upper().startswith("GB"):
             continue
-        title = (t.description or "").split(" ActionType.")[0].strip()
+        title = strip_action(t.description, t.action)
         if _GILT_TITLE.search(title):
             kind = "gilt"
         elif _TBILL_TITLE.search(title):
@@ -563,23 +607,51 @@ FILE_FLAGS = {
 }
 
 
+def held_interest_funds(tickers: list[str], transactions) -> list[str]:
+    """The curated bond funds this history actually trades.
+
+    The app keeps one list of funds whose distributions are interest
+    (core.estimator), and cgt-calc warns about every fund it is given that
+    matches nothing, so only the ones in these documents are passed on.
+    """
+    traded = {t.symbol.upper() for t in transactions if t.symbol}
+    return [ticker for ticker in tickers if ticker.upper() in traded]
+
+
+def exempt_tickers(names: list[str], transactions) -> list[str]:
+    """The tickers cgt-calc is to treat as CGT-exempt (--cgt-exempt-tickers).
+
+    The app lets a security be named by ticker or by ISIN; cgt-calc takes
+    tickers. An ISIN becomes every ticker its rows trade under, and a name that
+    matches no row is passed on as given, for cgt-calc to warn about.
+    """
+    wanted = {name.upper() for name in names}
+    tickers: set[str] = set()
+    for t in transactions:
+        if t.symbol and (t.symbol.upper() in wanted or (t.isin or "").upper() in wanted):
+            tickers.add(t.symbol)
+    matched = {t.symbol.upper() for t in transactions if t.symbol in tickers} | {
+        (t.isin or "").upper() for t in transactions if t.symbol in tickers
+    }
+    return sorted(tickers | (wanted - matched))
+
+
 def run_calculate(job: dict) -> dict:
-    from cgt_calc import render_latex
-    from cgt_calc.args_parser import create_parser
+    from cgt_calc.args_parser import create_parser, parse_arguments
     from cgt_calc.currency_converter import CurrencyConverter
     from cgt_calc.current_price_fetcher import CurrentPriceFetcher
-    from cgt_calc.exceptions import MissingExternalToolError
-    from cgt_calc.initial_prices import InitialPrices
     from cgt_calc.isin_converter import IsinConverter
     from cgt_calc.main import CapitalGainsCalculator
     from cgt_calc.parsers.broker_registry import BrokerRegistry
+    from cgt_calc.render_pdf import render_pdf
+    from cgt_calc.share_prices import SharePrices
     from cgt_calc.spin_off_handler import SpinOffHandler
 
     _patch_spin_off_handler()
     # Same strictness as the CLI's main(): mixing Decimal and float raises.
     decimal.getcontext().traps[decimal.FloatOperation] = True
 
-    os.chdir(job["work_dir"])  # pdflatex + any library relative writes land here
+    os.chdir(job["work_dir"])  # any library relative writes land here
     handler = _capture_warnings()
 
     argv = ["--year", str(job["tax_year"]), "--no-report"]
@@ -597,54 +669,56 @@ def run_calculate(job: dict) -> dict:
         argv += ["--interest-fund-tickers", ",".join(interest_funds)]
     if not job.get("balance_check", True):
         argv.append("--no-balance-check")
-    args = create_parser().parse_args(argv)
+    args = parse_arguments(create_parser(), argv)
 
-    # Mirror cgt_calc.main.calculate_cgt, but keep the report object.
+    # Mirror cgt_calc.cli.calculate_cgt, but keep the report object.
     isin_converter = IsinConverter(args.isin_translation_file)
     broker_transactions = BrokerRegistry.load_all_transactions(args, isin_converter)
     refunds = detect_withholding_refunds(broker_transactions)
     exempt_names, _ = exempt_summary(job, broker_transactions, [])
-    currency_converter = CurrencyConverter(args.exchange_rates_file)
-    price_fetcher = CurrentPriceFetcher(currency_converter)
-    initial_prices = InitialPrices(args.initial_prices_file)
+    currency_converter = CurrencyConverter.create(args.exchange_rates_file)
+    share_prices = SharePrices(args.prices_file)
+    price_fetcher = CurrentPriceFetcher(
+        currency_converter, historical_prices_data=share_prices.closing_prices()
+    )
     spin_off_handler = SpinOffHandler(args.spin_offs_file)
     spin_off_handler.cache.update(job.get("spin_offs", {}))
 
-    # An older fork (before --exempt-securities) still calculates; the
-    # exemption is simply off, and the report says so.
-    import inspect
-
-    extra: dict = {}
-    if "exempt_securities" in inspect.signature(CapitalGainsCalculator.__init__).parameters:
-        extra["exempt_securities"] = exempt_names
-    elif exempt_names:
-        handler.messages.append(
-            "The installed cgt-calc fork predates exempt-securities support, so "
-            f"{', '.join(exempt_names)} were charged like shares. Redeploy with the "
-            "current fork."
-        )
     calculator = CapitalGainsCalculator(
         args.year,
         currency_converter,
         isin_converter,
         price_fetcher,
         spin_off_handler,
-        initial_prices,
-        args.interest_fund_tickers,
+        share_prices,
+        held_interest_funds(args.interest_fund_tickers, broker_transactions),
+        cgt_exempt_tickers=exempt_tickers(exempt_names, broker_transactions),
         balance_check=args.balance_check,
         calc_unrealized_gains=False,
-        **extra,
     )
-    calculator.convert_to_hmrc_transactions(broker_transactions)
-    report = calculator.calculate_capital_gain()
+    report = calculator.calculate(broker_transactions)
 
     pdf_rendered = False
     if job.get("pdf_path"):
-        try:
-            render_latex.render_pdf(report, output_path=Path(job["pdf_path"]))
-            pdf_rendered = True
-        except MissingExternalToolError as e:
-            handler.messages.append(f"PDF not rendered: {e}")
+        # As cgt-calc's own command line: the PDF is the record to file with a
+        # return, so it is not written while a figure is missing or provisional.
+        if report.eri_missing:
+            handler.messages.append(
+                "PDF not rendered: the excess reported income of a fund held this year "
+                "is missing from cgt-calc's data, so the figures are incomplete."
+            )
+        elif report.eri_estimated_until is not None:
+            handler.messages.append(
+                "PDF not rendered: excess reported income is converted at a provisional "
+                f"rate until {report.eri_estimated_until.isoformat()}; recalculate after "
+                "that date for the final figures."
+            )
+        else:
+            try:
+                render_pdf(report, output_path=Path(job["pdf_path"]))
+                pdf_rendered = True
+            except CgtError as e:
+                handler.messages.append(f"PDF not rendered: {e}")
 
     symbol_isins = dict(isin_converter.get_symbol_to_isin_map())
     for t in broker_transactions:
@@ -672,58 +746,110 @@ def run_calculate(job: dict) -> dict:
     return {"ok": True, "bundle": bundle, "pdf_rendered": pdf_rendered}
 
 
-# InvalidTransactionError appends the offending transaction's Python repr to
-# its message; the UI gets it as structured fields instead.
-_TRANSACTION_MARKER = " for the following transaction:\n"
-
-# The balance check fails with one enormous string: a headline, then a ledger of
-# transaction reprs each followed by its running balance, then a CLI tip. The UI
-# gets the headline as fields and the ledger as rows.
+# The balance check fails with one long string: a headline, then the account's
+# cash ledger (each transaction as cgt-calc prints it, then its running
+# balance), then advice for the command line. The UI gets the headline as fields
+# and the ledger as rows.
 _BALANCE_HEADER = re.compile(
-    r"Reached a negative balance\((?P<balance>-?[\d.]+)\) for broker (?P<broker>.+?) "
-    r"\((?P<currency>[A-Z]{3})\) after processing the following transactions:\n"
+    r"Reached a negative balance of (?P<balance>-?\d+(?:\.\d+)?) (?P<currency>[A-Z]{3}) "
+    r"for broker (?P<broker>.+?) at the end of (?P<day>\d{4}-\d{2}-\d{2}) "
+    r"after processing the following transactions:\n"
 )
+_BALANCE_ADVICE = "\nA negative balance usually means"
 _BALANCE_ROW = "Balance after transaction="
+# One row as BrokerTransaction.__str__ prints it: "2024-05-01 Buy 10 TST, price
+# 20 GBP, amount -201.5, fees 1.5", then, indented, "Broker "description" (ISIN
+# ...), read from ...".
+_ROW_HEAD = re.compile(r"^(?P<day>\d{4}-\d{2}-\d{2}) (?P<what>[^,]+)(?P<money>.*)$")
+_ROW_AMOUNT = re.compile(r"\bamount (-?\d+(?:\.\d+)?)")
+_ROW_DESCRIPTION = re.compile(r'^\S.*? "(?P<description>.*)"(?: \(ISIN [^)]*\))?(?:,|$)')
 
 
-def _parse_transaction_repr(line: str) -> dict:
-    """Pull the fields the UI shows out of a BrokerTransaction repr. Anything
-    unparseable is kept verbatim as a note rather than dropped."""
+def strip_action(description: str | None, action) -> str:
+    """A parser's description with the action it appends taken off again.
 
-    def grab(pattern: str) -> str | None:
-        m = re.search(pattern, line)
-        return m.group(1) if m else None
+    cgt-calc parsers write "<title> <action>", the action as it prints: "Buy"
+    now, "ActionType.BUY" in older versions.
+    """
+    text = (description or "").strip()
+    for suffix in (f" {action}", f" ActionType.{getattr(action, 'name', action)}"):
+        if text.endswith(suffix):
+            return text[: -len(suffix)].strip()
+    return text
 
-    day = re.search(r"date=datetime\.date\((\d+), (\d+), (\d+)\)", line)
-    action = grab(r"action=<ActionType\.(\w+)")
-    description = grab(r"description='([^']*)'") or ""
-    if action and description.endswith(f" ActionType.{action}"):
-        description = description[: -len(f" ActionType.{action}")]
-    row = {
-        "date": date(*(int(g) for g in day.groups())).isoformat() if day else None,
+
+def _action_words() -> list[tuple[str, str]]:
+    """Each action as cgt-calc prints it in a row, longest first, with its name."""
+    from cgt_calc.model import ActionType
+
+    return sorted(((str(a), a.name) for a in ActionType), key=lambda p: -len(p[0]))
+
+
+def _parse_ledger_row(head: str, where: str | None) -> dict:
+    """The fields the UI shows, from one row as cgt-calc prints it."""
+    match = _ROW_HEAD.match(head)
+    if not match:
+        return {"note": head}
+    what = match["what"]
+    action = symbol = None
+    for words, name in _action_words():
+        if what == words or what.startswith(words + " "):
+            action, rest = name, what[len(words) :].split()
+            # What follows is the quantity, then the symbol, either optional.
+            if rest and not re.fullmatch(r"-?\d+(?:\.\d+)?", rest[-1]):
+                symbol = rest[-1]
+            break
+    amount = _ROW_AMOUNT.search(match["money"])
+    described = _ROW_DESCRIPTION.match(where or "")
+    return {
+        "date": match["day"],
         "action": action,
-        "symbol": grab(r"symbol='([^']*)'"),
-        "description": description or None,
-        "amount": grab(r"amount=Decimal\('([^']*)'\)"),
+        "symbol": symbol,
+        "description": (
+            strip_action(described["description"], _printed(action)) or None if described else None
+        ),
+        "amount": amount.group(1) if amount else None,
         "balance": None,
     }
-    return row if any(v for v in row.values()) else {"note": line}
+
+
+def _printed(name: str | None) -> str:
+    """How cgt-calc prints the action called `name`."""
+    for words, action_name in _action_words():
+        if action_name == name:
+            return words
+    return name or ""
 
 
 def parse_balance_ledger(body: str) -> list[dict]:
     rows: list[dict] = []
-    for line in body.splitlines():
-        line = line.strip()
-        if not line:
+    head: str | None = None
+    where: str | None = None
+
+    def flush():
+        nonlocal head, where
+        if head is not None:
+            rows.append(_parse_ledger_row(head, where))
+        head = where = None
+
+    for raw in body.splitlines():
+        if not raw.strip():
             continue
+        indent = len(raw) - len(raw.lstrip(" "))
+        line = raw.strip()
         if line.startswith(_BALANCE_ROW):
+            flush()
             if rows:
                 rows[-1]["balance"] = line[len(_BALANCE_ROW) :]
-            continue
-        if line.startswith("..."):  # "... N earlier transaction(s) omitted ..."
+        elif line.startswith("..."):  # "... N earlier transaction(s) omitted ..."
+            flush()
             rows.append({"note": line.strip(". ")})
-            continue
-        rows.append(_parse_transaction_repr(line))
+        elif head is not None and indent > 2:
+            where = line if where is None else where
+        else:
+            flush()
+            head = line
+    flush()
     return rows
 
 
@@ -752,7 +878,11 @@ def describe_error(e: Exception) -> dict:
     if isinstance(e, UnknownSpinOffError):
         return {"type": "unknown_spin_off", "symbol": e.symbol, "message": str(e)}
     if isinstance(e, InvalidTransactionError):
-        message = str(e).split(_TRANSACTION_MARKER, 1)[0]
+        # cgt-calc prints the transaction on the lines under the message; the
+        # UI shows it as fields instead.
+        text = str(e)
+        printed = f"\n{e.transaction}"
+        message = text[: -len(printed)] if text.endswith(printed) else text
         return {
             "type": type(e).__name__,
             "message": message,
@@ -762,13 +892,13 @@ def describe_error(e: Exception) -> dict:
         text = str(e)
         m = _BALANCE_HEADER.match(text)
         if m:
-            body = text[m.end() :].split("\nTip:")[0]
+            body = text[m.end() :].split(_BALANCE_ADVICE)[0]
             return {
                 "type": "negative_balance",
                 "message": (
                     f"{m['broker']}'s running {m['currency']} cash balance goes negative "
-                    f"({m['balance']}), so money left the account that your documents never "
-                    "show arriving."
+                    f"({m['balance']}) on {m['day']}, so money left the account that your "
+                    "documents never show arriving."
                 ),
                 "broker": m["broker"],
                 "currency": m["currency"],

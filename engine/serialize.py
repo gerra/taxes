@@ -173,21 +173,14 @@ def serialize_report(
             "dividends_total": _d(report.total_dividends_amount()),
             "dividend_treaty_relief": _d(report.total_dividend_taxes_in_tax_treaties_amount()),
             "dividend_allowance": _d(report.dividend_allowance),
-            "dividends_taxable": _d(report.total_dividend_taxable_gain()),
+            "dividends_taxable": _d(report.taxable_dividends()),
             "uk_interest": _d(report.total_uk_interest),
             "foreign_interest": _d(report.total_foreign_interest),
             "interest_tax": _d(report.total_interest_tax),
-            # getattr: an older fork has no other-income or exempt support.
-            "other_income": _d(getattr(report, "total_other_income", Decimal(0))),
-            "other_income_tax": _d(getattr(report, "total_other_income_tax", Decimal(0))),
-            "exempt_disposal_count": (
-                report.exempt_disposal_count() if hasattr(report, "exempt_disposal_count") else 0
-            ),
-            "exempt_disposal_proceeds": _d(
-                report.exempt_disposal_proceeds()
-                if hasattr(report, "exempt_disposal_proceeds")
-                else Decimal(0)
-            ),
+            "other_income": _d(report.total_other_income),
+            "other_income_tax": _d(report.total_other_income_tax),
+            "exempt_disposal_count": report.exempt_disposal_count,
+            "exempt_disposal_proceeds": _d(report.exempt_disposal_proceeds),
             "eri_dividends": _d(report.total_eri_amount(is_interest=False)),
             "eri_interest": _d(report.total_eri_amount(is_interest=True)),
         },

@@ -1,22 +1,42 @@
 from core.notices import build_notices
 
+# As cgt-calc words them: the transaction on the line under the message.
 DISCREPANCY = (
-    "Amount discrepancy for SchwabTransaction(date=datetime.date(2025, 2, 25), "
-    "action=<ActionType.SELL: 2>, symbol='META', description='META PLATFORMS INC CLASS A', "
-    "quantity=Decimal('70'), price=Decimal('652.795'), fees=Decimal('1.28'), "
-    "amount=Decimal('34727.41'), currency='USD', broker='Charles Schwab', isin=None): "
+    "Amount discrepancy for 2025-02-25 Sell 70 META, price 652.795 USD, amount 34727.41, "
+    "fees 1.28\n"
+    '  Charles Schwab "META PLATFORMS INC CLASS A", read from row 12 of /data/schwab.csv: '
     "supplied=34727.41, calculated=45694.370. Using calculated amount for CGT purposes."
 )
-BNB_1 = "Bed and breakfasting for META. Disposed on 2023-05-10 and acquired again on 2023-05-16"
-BNB_2 = "Bed and breakfasting for META. Disposed on 2024-02-09 and acquired again on 2024-02-16"
 TREATY_1 = (
-    "Determined double taxation treaty does not match the base taxation rules "
-    "(expected -5.33 base tax for USA but -10.65 was deducted) for META ticker!"
+    "Tax of USD 10.65 withheld from the META dividend on 2024-03-26 does not match the "
+    "USD 5.33 (15.000000%) that cgt-calc expects for USA, so the report gives it no "
+    "treaty relief. Check the tax against your broker's statement and work out any "
+    "relief outside cgt-calc."
 )
 TREATY_2 = (
-    "Determined double taxation treaty does not match the base taxation rules "
-    "(expected -6.15 base tax for USA but -12.30 was deducted) for META ticker!"
+    "Tax of USD 12.30 withheld from the META dividend on 2024-06-26 does not match the "
+    "USD 6.15 (15.000000%) that cgt-calc expects for USA, so the report gives it no "
+    "treaty relief. Check the tax against your broker's statement and work out any "
+    "relief outside cgt-calc."
 )
+
+
+def bnb(*matches: tuple[str, str]) -> dict:
+    """A bundle whose META disposals the 30-day rule matched: (sold, bought again)."""
+    return {
+        "disposals": [
+            {
+                "date": sold,
+                "symbol": "META",
+                "entries": [{"rule": "BED_AND_BREAKFAST", "bnb_date": rebought}],
+            }
+            for sold, rebought in matches
+        ]
+    }
+
+
+BNB_1 = ("2023-05-10", "2023-05-16")
+BNB_2 = ("2024-02-09", "2024-02-16")
 
 
 def test_discrepancy_is_human():
@@ -33,7 +53,7 @@ def test_discrepancy_is_human():
 
 
 def test_bnb_grouped_and_informational():
-    [n] = build_notices([BNB_1, BNB_2])
+    [n] = build_notices([], bundle=bnb(BNB_1, BNB_2))
     assert n["kind"] == "info"
     assert n["count"] == 2
     assert n["occurrences"][0] == "Sold [[10 May 2023]], bought again [[16 May 2023]]"
@@ -59,7 +79,7 @@ def test_unknown_message_preserved():
 
 
 def test_sorted_warnings_before_info():
-    notices = build_notices([BNB_1, DISCREPANCY, TREATY_1])
+    notices = build_notices([DISCREPANCY, TREATY_1], bundle=bnb(BNB_1))
     assert [n["kind"] for n in notices] == ["warning", "warning", "info"]
 
 
@@ -67,7 +87,7 @@ def test_keys_are_stable_and_url_safe():
     import re
 
     for n in build_notices(
-        [DISCREPANCY, BNB_1, TREATY_1, "Cash balance didn't reconcile — x", "odd"]
+        [DISCREPANCY, TREATY_1, "Cash balance didn't reconcile — x", "odd"], bundle=bnb(BNB_1)
     ):
         assert re.match(r"^[A-Za-z0-9_.\-]+$", n["key"]), n["key"]
     [n] = build_notices([DISCREPANCY])
@@ -77,7 +97,7 @@ def test_keys_are_stable_and_url_safe():
 def test_resolution_verifies_sell_to_cover_arithmetic():
     from core.notices import apply_resolutions
 
-    notices = build_notices([DISCREPANCY, BNB_1])
+    notices = build_notices([DISCREPANCY], bundle=bnb(BNB_1))
     resolutions = {
         "amount_adjusted__META__2025-02-25": {
             "note": "backup withholding",
@@ -196,8 +216,8 @@ def test_generic_engine_message_dated_from_its_text():
 
 
 def test_bnb_grouped_per_tax_year():
-    bnb_3 = "Bed and breakfasting for META. Disposed on 2024-06-03 and acquired again on 2024-06-10"
-    by_key = {n["key"]: n for n in build_notices([BNB_1, BNB_2, bnb_3])}
+    bnb_3 = ("2024-06-03", "2024-06-10")
+    by_key = {n["key"]: n for n in build_notices([], bundle=bnb(BNB_1, BNB_2, bnb_3))}
     assert set(by_key) == {"bed_and_breakfast__META__2023", "bed_and_breakfast__META__2024"}
     assert by_key["bed_and_breakfast__META__2023"]["count"] == 2
     assert by_key["bed_and_breakfast__META__2024"]["tax_year"] == 2024
