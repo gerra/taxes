@@ -209,9 +209,13 @@ def test_upload_keeps_the_name_the_parser_reads(auth_client, monkeypatch):
         resp = auth_client.post(
             f"/api/accounts/{account['id']}/documents",
             data={
+                # A forward-slash path: since Werkzeug 3.1.9 a backslash in a
+                # quoted multipart filename is read as an escape, so a Windows
+                # path loses its separators before the app sees it. That case is
+                # covered against _safe_basename directly, below.
                 "file": (
                     io.BytesIO(b"Vest Date,Order Number\n"),
-                    "C:\\reports\\Releases Report.csv",
+                    "reports/2024/Releases Report.csv",
                 )
             },
             content_type="multipart/form-data",
@@ -222,3 +226,13 @@ def test_upload_keeps_the_name_the_parser_reads(auth_client, monkeypatch):
     assert resp.status_code == 201
     assert seen["name"] == "Releases Report.csv"
     assert resp.get_json()["filename"] == "Releases Report.csv"
+
+
+def test_safe_basename_strips_any_path_and_keeps_the_name():
+    from blueprints.documents import _safe_basename
+
+    assert _safe_basename("C:\\reports\\Releases Report.csv") == "Releases Report.csv"
+    assert _safe_basename("reports/2024/Releases Report.csv") == "Releases Report.csv"
+    assert _safe_basename("  Releases Report.csv ") == "Releases Report.csv"
+    for unsafe in ("", ".", "..", "../", "C:\\"):
+        assert _safe_basename(unsafe) == "upload"
