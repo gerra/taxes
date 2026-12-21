@@ -93,6 +93,15 @@ Sentence case everywhere. A value is always bigger than its label.
 | Step navigation | `StepRail`: one ruled strip, ink underline on the active step; marks are an outlined number (to do), amber outline (attention), green fill with a tick (done) |
 | Deadline | `.deadline-pill`: a dot and a sentence, coloured only when soon or overdue |
 
+## The mark
+
+A bold Source Serif £ drawn as an outline path (no font lookup, so it renders the same
+everywhere), filling an ink tile with 14/64 corners. It inverts with the colour scheme, ink
+tile on light and chalk tile on dark, through a media query inside `web/public/favicon.svg`.
+`favicon.ico` (16 and 32px) is the fallback for browsers that don't take SVG.
+`apple-touch-icon.png` (180px) is full-bleed with no transparency, because iOS rounds the
+corners itself. Regenerate both PNG-based files from the SVG whenever it changes.
+
 ## The landing page
 
 What it is, the sign-in, and one honest specimen of the output: a real SA108 page typeset as
@@ -114,6 +123,8 @@ drift back to.
 
 ## Log
 
+- 2026-12: The mark became an outlined serif £ filling its tile, with ICO and touch-icon
+  fallbacks. The first version set the glyph in a system font and was unreadable at 16px.
 - 2026-12: Replaced the coral, cream and pastel look (pill buttons, gradient hero, floating SVG
   mock-up, uppercase labels) with this ledger system. Added dark mode, self-hosted fonts and
   the specimen landing page.
