@@ -13,6 +13,8 @@ interfaces — read `00-overview.md` first).
   runs as a subprocess (the library mutates global state and can block on
   input()). `engine/runner.py` (web side) builds document sets and spawns it.
 - Uploaded documents are Fernet-encrypted at rest (`core/crypto.py`).
+- The UI's look is a written system: `docs/design.md` (tokens, type, what each colour
+  means). Change it alongside `web/src/index.css`.
 - Per-tax-year constants (allowances, rates, SA boxes) live ONLY in
   `core/tax_years.py` — yearly maintenance: extend it and the fork's `const.py`.
 
