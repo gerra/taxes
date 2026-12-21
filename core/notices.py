@@ -22,29 +22,29 @@ from decimal import Decimal, InvalidOperation
 
 from core import estimator, tax_years
 
+# cgt-calc prints a transaction as "2024-11-20 Sell 1000 LGEN, price 2.9 GBP,
+# amount 2204, fees 1.28", then on an indented line where it was read from:
+# 'Charles Schwab "META PLATFORMS INC" (ISIN ...), read from row 2 of ...'.
 _DISCREPANCY = re.compile(
-    r"Amount discrepancy for \w+\(date=datetime\.date\((\d+), (\d+), (\d+)\)"
-    r".*?action=<ActionType\.(\w+)"
-    r".*?symbol='([^']*)'"
-    r".*?quantity=Decimal\('([^']*)'\)"
-    r".*?price=Decimal\('([^']*)'\)"
-    r".*?fees=Decimal\('([^']*)'\)"
-    r".*?currency='([^']*)'"
-    r".*?broker='([^']*)'"
-    r".*?supplied=(-?\d+(?:\.\d+)?), calculated=(-?\d+(?:\.\d+)?)"
-)
-_BNB = re.compile(
-    r"Bed and breakfasting for ([A-Za-z0-9.\-]+?)\. Disposed on (\d{4}-\d{2}-\d{2}) "
-    r"and acquired again on (\d{4}-\d{2}-\d{2})"
+    r"Amount discrepancy for (?P<date>\d{4}-\d{2}-\d{2}) (?P<action>[A-Za-z][A-Za-z ]*?) "
+    r"(?P<qty>-?\d+(?:\.\d+)?) (?P<symbol>\S+), price (?P<price>-?\d+(?:\.\d+)?) (?P<ccy>[A-Z]{3})"
+    r"(?:, amount -?\d+(?:\.\d+)?)?(?:, fees (?P<fees>-?\d+(?:\.\d+)?))?[^\n]*\n\s*"
+    r"(?P<broker>[^\"(,:\n]+?)(?= \"| \(ISIN|,|:)"
+    r".*?supplied=(?P<supplied>-?\d+(?:\.\d+)?), calculated=(?P<calculated>-?\d+(?:\.\d+)?)",
+    re.DOTALL,
 )
 _TREATY = re.compile(
-    r"double taxation treaty does not match .*?\(expected (-?[\d.]+) base tax for (\w+) "
-    r"but (-?[\d.]+) was deducted\) for (\S+) ticker"
+    r"Tax of (?P<ccy>[A-Z]{3}) (?P<deducted>-?\d+(?:\.\d+)?) withheld from the (?P<symbol>\S+) "
+    r"dividend on \d{4}-\d{2}-\d{2} does not match the [A-Z]{3} (?P<expected>-?\d+(?:\.\d+)?) "
+    r"\([^)]*\) that cgt-calc expects for (?P<country>\w+)"
 )
 
 # Engine lines that a structured notice already covers in full.
 _TBILL_ENGINE = re.compile(r"carry no Treasury bill maturities", re.IGNORECASE)
-_GB_TREATY = re.compile(r"Taxation treaty for GB country is missing \(ticker: (\S+)\)")
+_GB_TREATY = re.compile(
+    r"no double taxation treaty on file for country code GB, so the report gives no "
+    r"treaty relief for the tax withheld from the (\S+) dividend"
+)
 
 # Any date the engine tends to print: an ISO date or a repr'd datetime.date.
 _ANY_DATE = re.compile(
@@ -52,7 +52,6 @@ _ANY_DATE = re.compile(
 )
 
 _SYMBOLS = {"USD": "$", "GBP": "£", "EUR": "€"}
-_COUNTRY_CCY = {"USA": "USD", "UK": "GBP"}
 
 
 def _fmt_date(y: str, m: str, d: str) -> str:
@@ -101,8 +100,10 @@ def _find_refund(refunds: list[dict] | None, symbol: str, sale_date: str) -> dic
 
 
 def _discrepancy(m: re.Match, raw: str, refunds: list[dict] | None = None) -> dict:
-    y, mo, d, action, symbol, qty, price, fees, ccy, broker, supplied, calculated = m.groups()
-    sale_iso = f"{int(y):04d}-{int(mo):02d}-{int(d):02d}"
+    sale_iso, symbol, qty, price, ccy = m["date"], m["symbol"], m["qty"], m["price"], m["ccy"]
+    action, broker = m["action"].upper().replace(" ", "_"), m["broker"].strip()
+    fees, supplied, calculated = m["fees"] or "0", m["supplied"], m["calculated"]
+    y, mo, d = sale_iso.split("-")
     refund = _find_refund(refunds, symbol, sale_iso)
     verb = "sale" if action == "SELL" else action.lower()
     missing = Decimal(calculated) - Decimal(supplied)
@@ -475,6 +476,38 @@ def _data_notices(bundle: dict | None, tax_year: int | None) -> list[dict]:
     return out
 
 
+def _add_bnb(bnb: dict, symbol: str, sold: str, rebought: str) -> None:
+    """One more 30-day-rule match, grouped by holding and tax year."""
+    year = tax_years.tax_year_of(date.fromisoformat(sold))
+    group = bnb.setdefault(
+        (symbol, year),
+        {
+            "key": f"bed_and_breakfast__{symbol}__{year}",
+            "tax_year": year,
+            "kind": "info",
+            "category": "bed_and_breakfast",
+            "title": f"30-day rule applied to [[{symbol}]]",
+            "summary": (
+                "Shares sold and bought back within 30 days are matched to the "
+                "repurchase cost instead of the pool. Already reflected in the gains."
+            ),
+            "occurrences": [],
+            "why": (
+                "HMRC's bed-and-breakfast rule stops you resetting your cost base by "
+                "selling and immediately rebuying. It's a rule being applied, not a "
+                "problem with your data."
+            ),
+            "action": None,
+            "count": 0,
+            "raw": [],
+        },
+    )
+    occurrence = f"Sold [[{_fmt_iso(sold)}]], bought again [[{_fmt_iso(rebought)}]]"
+    if occurrence not in group["occurrences"]:
+        group["occurrences"].append(occurrence)
+        group["count"] += 1
+
+
 def build_notices(
     warnings: list[str],
     refunds: list[dict] | None = None,
@@ -514,44 +547,10 @@ def build_notices(
             notices.append(_discrepancy(m, text, refunds))
             continue
 
-        m = _BNB.search(text)
-        if m:
-            symbol, sold, rebought = m.groups()
-            year = tax_years.tax_year_of(date.fromisoformat(sold))
-            group = bnb.setdefault(
-                (symbol, year),
-                {
-                    "key": f"bed_and_breakfast__{symbol}__{year}",
-                    "tax_year": year,
-                    "kind": "info",
-                    "category": "bed_and_breakfast",
-                    "title": f"30-day rule applied to [[{symbol}]]",
-                    "summary": (
-                        "Shares sold and bought back within 30 days are matched to the "
-                        "repurchase cost instead of the pool. Already reflected in the gains."
-                    ),
-                    "occurrences": [],
-                    "why": (
-                        "HMRC's bed-and-breakfast rule stops you resetting your cost base by "
-                        "selling and immediately rebuying. It's a rule being applied, not a "
-                        "problem with your data."
-                    ),
-                    "action": None,
-                    "count": 0,
-                    "raw": [],
-                },
-            )
-            group["occurrences"].append(
-                f"Sold [[{_fmt_iso(sold)}]], bought again [[{_fmt_iso(rebought)}]]"
-            )
-            group["count"] += 1
-            group["raw"].append(text)
-            continue
-
         m = _TREATY.search(text)
         if m:
-            expected, country, deducted, symbol = m.groups()
-            ccy = _COUNTRY_CCY.get(country, "")
+            expected, deducted, symbol = m["expected"], m["deducted"], m["symbol"]
+            ccy = m["ccy"]
             group = treaty.setdefault(
                 symbol,
                 {
@@ -647,6 +646,12 @@ def build_notices(
             "through the UK return."
         )
         notices.append(group)
+    # The 30-day rule, read off the matching itself: each disposal entry the
+    # engine matched under it names the day the shares were bought back.
+    for event in (bundle or {}).get("disposals") or []:
+        for entry in event.get("entries") or []:
+            if entry.get("rule") == "BED_AND_BREAKFAST" and entry.get("bnb_date"):
+                _add_bnb(bnb, event["symbol"], event["date"], entry["bnb_date"])
     notices.extend(bnb.values())
 
     order = {"error": 0, "warning": 1, "info": 2}

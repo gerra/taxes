@@ -248,7 +248,8 @@ def _validate(account_type, filename, tmp_path, siblings=()):
     ("account_type", "filename", "tx_count", "date_min", "date_max"),
     [
         ("interactive_brokers", "interactive_brokers.csv", 13, "2025-01-01", "2025-11-30"),
-        ("trading212_invest", "trading212.csv", 7, "2024-01-01", "2024-05-26"),
+        # 8: the dividend's withholding is a DIVIDEND_TAX row of its own.
+        ("trading212_invest", "trading212.csv", 8, "2024-01-01", "2024-05-26"),
         ("vanguard_gia", "vanguard.csv", 17, "2022-03-08", "2022-10-02"),
         ("morgan_stanley_awards", "Releases Report.csv", 2, "2021-03-25", "2023-03-25"),
         ("morgan_stanley_awards", "Withdrawals Report.csv", 4, "2021-04-01", "2023-02-09"),
