@@ -100,6 +100,18 @@ an HTML table, with one figure opened to show its workings. The output is the pi
 are no illustrations. Its figures are taken from a real run of the engine, so they are
 internally consistent. Keep them that way if you edit them.
 
+## What it looks like
+
+Screenshots from a run on sample data, in `docs/design/screenshots/`. Retake them when the look
+changes. The `before-*` set is the look this system replaced, kept as a record of what not to
+drift back to.
+
+| | |
+|---|---|
+| ![Landing page](design/screenshots/after-landing.webp) | ![Landing page, dark](design/screenshots/after-landing-dark.webp) |
+| ![Report](design/screenshots/after-report.webp) | ![Report, dark](design/screenshots/after-report-dark.webp) |
+| ![Documents](design/screenshots/after-documents.webp) | ![Plan](design/screenshots/after-plan.webp) |
+
 ## Log
 
 - 2026-12: Replaced the coral, cream and pastel look (pill buttons, gradient hero, floating SVG
