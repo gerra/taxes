@@ -33,8 +33,10 @@ interfaces — read `00-overview.md` first).
 - `.reported-figures.md` (git-ignored, laptop only): figures from the returns already
   filed for 2022/23–2024/25, for regression-checking the tool. Never commit or deploy.
 - cgt-calc dep: fork at github.com/gerra/capital-gains-calculator, branch `gerra`
+  (upstream plus the fork's commits; last re-based onto upstream in Dec 2026)
   (locally: `../capital-gains-calculator`, installed editable into `.venv`, so the
-  checkout IS the local engine; the server installs `@gerra` from GitHub).
+  checkout IS the local engine; the server installs `@gerra` from GitHub, and uv
+  re-resolves the branch on each deploy, so a moved `gerra` is picked up).
   Upgrades: `git fetch origin && git rebase origin/main gerra`, fix conflicts, run
   the fork's tests, `uv pip install --python .venv/bin/python -e ../capital-gains-calculator`,
   run `make test` here, then `git push --force-with-lease gerra gerra` (the branch

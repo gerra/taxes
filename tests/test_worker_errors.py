@@ -54,7 +54,7 @@ def test_invalid_transaction_error_is_structured():
 def test_subclasses_keep_their_own_type_name():
     out = describe_error(QuantityMissingError(TX))
     assert out["type"] == "QuantityMissingError"
-    assert out["message"] == "Quantity missing"
+    assert out["message"] == "Quantity missing."
     assert out["transaction"]["symbol"] == "IE00B3VWLG82"
 
 
@@ -63,45 +63,105 @@ def test_plain_cgt_error_keeps_full_message():
     assert out == {"type": "CgtError", "message": "Something\nmulti-line"}
 
 
-BALANCE_MESSAGE = (
-    "Reached a negative balance(-2532.71) for broker Freetrade (GBP) after processing "
-    "the following transactions:\n"
-    "... 1 earlier transaction(s) omitted ...\n"
-    "FreetradeTransaction(date=datetime.date(2023, 9, 14), action=<ActionType.TRANSFER: 3>, "
-    "symbol=None, description='Top up ActionType.TRANSFER', quantity=None, price=None, "
-    "fees=Decimal('0'), amount=Decimal('1000.00'), currency='GBP', broker='Freetrade', "
-    "isin=None, foreign_fees={}, ambiguous_quantity=None)\n"
-    "Balance after transaction=1000.00\n"
-    "FreetradeTransaction(date=datetime.date(2024, 6, 14), action=<ActionType.BUY: 1>, "
-    "symbol='GB00BP243M73', description='UK T-Bill 15/07/24 ActionType.BUY', "
-    "quantity=Decimal('3047.95000000'), price=Decimal('0.99602511'), fees=Decimal('0.00'), "
-    "amount=Decimal('-3035.83'), currency='GBP', broker='Freetrade', isin='GB00BP243M73', "
-    "foreign_fees={}, ambiguous_quantity=None)\n"
-    "Balance after transaction=-2532.71\n"
-    "Tip: If your input file is missing deposits/withdrawals use --no-balance-check."
-)
+def _freetrade_csv(path, rows: list[dict]) -> str:
+    """Write a Freetrade export with every column, the rest of each row blank."""
+    import csv
+
+    from cgt_calc.parsers.freetrade import COLUMNS
+
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(COLUMNS)
+        for row in rows:
+            writer.writerow([row.get(c, "") for c in COLUMNS])
+    return str(path)
 
 
-def test_negative_balance_becomes_a_headline_plus_ledger_rows():
-    from cgt_calc.exceptions import CalculationError
+def test_negative_balance_becomes_a_headline_plus_ledger_rows(tmp_path):
+    """A real balance-check failure, through the worker: a top-up, then a
+    T-bill bought for more than it, as a Freetrade ledger short of a deposit."""
+    import json
+    import os
+    import subprocess
+    import sys
 
-    out = describe_error(CalculationError(BALANCE_MESSAGE))
-    assert out["type"] == "negative_balance"
+    from core import paths
+
+    paths.ensure_dirs()
+    export = _freetrade_csv(
+        tmp_path / "freetrade.csv",
+        [
+            # newest first, as Freetrade exports
+            {
+                "Title": "UK T-Bill 15/07/24",
+                "Type": "ORDER",
+                "Timestamp": "2024-06-14T07:47:48",
+                "Account Currency": "GBP",
+                "Total Amount": "3035.83",
+                "Buy / Sell": "BUY",
+                "Ticker": "GB00BP243M73",
+                "ISIN": "GB00BP243M73",
+                "Price per Share in Account Currency": "0.99602511",
+                "Stamp Duty": "0",
+                "Quantity": "3047.95",
+                "Instrument Currency": "GBP",
+                "Total Shares Amount": "3035.83",
+                "Price per Share": "0.99602511",
+                "FX Rate": "1",
+                "Base FX Rate": "1",
+                "FX Fee (BPS)": "0",
+                "FX Fee Amount": "0",
+            },
+            {
+                "Title": "Top up",
+                "Type": "TOP_UP",
+                "Timestamp": "2023-09-14T09:00:00",
+                "Account Currency": "GBP",
+                "Total Amount": "1000.00",
+            },
+        ],
+    )
+    work_dir = str(tmp_path / "work")
+    os.makedirs(work_dir)
+    job = {
+        "mode": "calculate",
+        "tax_year": 2024,
+        "files": {"freetrade": export},
+        "spin_offs": {},
+        "exchange_rates_file": str(tmp_path / "rates.csv"),
+        "isin_translation_file": str(tmp_path / "isin.csv"),
+        "work_dir": work_dir,
+        "pdf_path": None,
+        "balance_check": True,
+    }
+    job_path, result_path = tmp_path / "job.json", tmp_path / "result.json"
+    job_path.write_text(json.dumps(job))
+    subprocess.run(
+        [sys.executable, "-m", "engine.worker", str(job_path), str(result_path)],
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        capture_output=True,
+        timeout=180,
+        check=False,
+    )
+    result = json.loads(result_path.read_text())
+    assert not result["ok"]
+    out = result["error"]
+    assert out["type"] == "negative_balance", out
     assert out["broker"] == "Freetrade"
     assert out["currency"] == "GBP"
-    assert out["balance"] == "-2532.71"
-    # The headline is one readable sentence, not the ledger or the CLI tip.
-    assert "FreetradeTransaction(" not in out["message"]
+    assert out["balance"] == "-2035.83"
+    # The headline is one readable sentence, not the ledger or the CLI advice.
     assert "--no-balance-check" not in out["message"]
+    assert "Balance after" not in out["message"]
     assert len(out["message"]) < 200
     assert out["ledger"] == [
-        {"note": "1 earlier transaction(s) omitted"},
         {
             "date": "2023-09-14",
             "action": "TRANSFER",
             "symbol": None,
             "description": "Top up",
-            "amount": "1000.00",
+            # As cgt-calc prints it: trailing zeros dropped. The UI formats it.
+            "amount": "1000",
             "balance": "1000.00",
         },
         {
@@ -110,8 +170,16 @@ def test_negative_balance_becomes_a_headline_plus_ledger_rows():
             "symbol": "GB00BP243M73",
             "description": "UK T-Bill 15/07/24",
             "amount": "-3035.83",
-            "balance": "-2532.71",
+            "balance": "-2035.83",
         },
+    ]
+
+
+def test_an_omitted_rows_note_is_kept_as_a_note():
+    from engine.worker import parse_balance_ledger
+
+    assert parse_balance_ledger("  ... 3 earlier transaction(s) omitted ...\n") == [
+        {"note": "3 earlier transaction(s) omitted"}
     ]
 
 
@@ -120,3 +188,24 @@ def test_other_calculation_errors_are_untouched():
 
     out = describe_error(CalculationError("Ambiguous quantity"))
     assert out == {"type": "CalculationError", "message": "Ambiguous quantity"}
+
+
+def test_a_ledger_row_with_fees_keeps_its_amount_whole():
+    """The amount is followed by ", fees": the comma is not part of the number."""
+    from engine.worker import parse_balance_ledger
+
+    body = (
+        "  2024-05-01 Buy 10 TST, price 20 GBP, amount -201.5, fees 1.5\n"
+        '    Freetrade "Buy Test Buy" (ISIN GB0000000001), read from row 3 of /x.csv\n'
+        "  Balance after transaction=-101.50\n"
+    )
+    assert parse_balance_ledger(body) == [
+        {
+            "date": "2024-05-01",
+            "action": "BUY",
+            "symbol": "TST",
+            "description": "Buy Test",
+            "amount": "-201.5",
+            "balance": "-101.50",
+        }
+    ]
