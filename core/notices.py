@@ -41,6 +41,11 @@ _TREATY = re.compile(
 
 # Engine lines that a structured notice already covers in full.
 _TBILL_ENGINE = re.compile(r"carry no Treasury bill maturities", re.IGNORECASE)
+# The engine adds cash that Freetrade moved in from its old Treasury section.
+_TREASURY_MOVE = re.compile(r"money moved into the GIA from its old Treasury section")
+_TREASURY_MOVE_PAYMENT = re.compile(r"(\d+(?:\.\d+)?) GBP on (\d{4}-\d{2}-\d{2})")
+# That section ran from December 2023 to July 2024, so these years may lack income.
+_TREASURY_SECTION_YEARS = (2023, 2024)
 _GB_TREATY = re.compile(
     r"no double taxation treaty on file for country code GB, so the report gives no "
     r"treaty relief for the tax withheld from the (\S+) dividend"
@@ -321,6 +326,40 @@ def _tbill_notices(exempt: dict | None, tax_year: int | None) -> list[dict]:
     ]
 
 
+def _treasury_move_notice(text: str, tax_year: int | None) -> dict:
+    """Freetrade's pre-June-2024 T-bills: cash the engine added, income it can't see."""
+    payments = _TREASURY_MOVE_PAYMENT.findall(text)
+    total = sum(Decimal(amount) for amount, _ in payments)
+    return {
+        "key": "tbill_old_treasury_section",
+        "tax_year": tax_year if tax_year in _TREASURY_SECTION_YEARS else 2024,
+        "kind": "warning",
+        "category": "tbill_old_section",
+        "title": "Income from T-bills held before June 2024 is missing",
+        "summary": (
+            f"[[£{total:,.2f}]] came into your Freetrade GIA from its old Treasury section. "
+            "The T-bills held there aren't in the export, so what they earned is not in "
+            "these figures."
+        ),
+        "occurrences": [
+            f"[[£{Decimal(amount):,.2f}]] added on [[{_fmt_iso(day)}]]" for amount, day in payments
+        ],
+        "why": (
+            "Until June 2024 Freetrade kept T-bills in a separate section of the app. As each "
+            "one matured its money moved into the GIA, but the export has no row for that. The "
+            "tool adds the money so the cash balance adds up. It does not change any gain, "
+            "dividend or interest figure."
+        ),
+        "action": (
+            "Find those T-bills in the old Treasury section's history or your Freetrade tax "
+            "certificates, or ask Freetrade support for them. Each bill's profit is taxable "
+            "income in the tax year it matured: 2023/24 up to 5 April 2024, 2024/25 after."
+        ),
+        "count": len(payments),
+        "raw": [text],
+    }
+
+
 def _data_notices(bundle: dict | None, tax_year: int | None) -> list[dict]:
     """Gaps and mislabels visible in the bundle itself."""
     if not bundle:
@@ -534,6 +573,10 @@ def build_notices(
             if key in covered:
                 covered[key]["raw"].append(text)
                 continue
+
+        if _TREASURY_MOVE.search(text):
+            notices.append(_treasury_move_notice(text, tax_year))
+            continue
 
         # A GB payer withholding tax has no treaty to check: that is the PID
         # notice's subject, not a separate warning.

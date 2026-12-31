@@ -79,7 +79,9 @@ def _freetrade_csv(path, rows: list[dict]) -> str:
 
 def test_negative_balance_becomes_a_headline_plus_ledger_rows(tmp_path):
     """A real balance-check failure, through the worker: a top-up, then a
-    T-bill bought for more than it, as a Freetrade ledger short of a deposit."""
+    T-bill bought for more than it, as a Freetrade ledger short of a deposit.
+    August, because the engine funds bills rolled in from Freetrade's old
+    Treasury section in June and July 2024 itself."""
     import json
     import os
     import subprocess
@@ -93,9 +95,9 @@ def test_negative_balance_becomes_a_headline_plus_ledger_rows(tmp_path):
         [
             # newest first, as Freetrade exports
             {
-                "Title": "UK T-Bill 15/07/24",
+                "Title": "UK T-Bill 09/09/24",
                 "Type": "ORDER",
-                "Timestamp": "2024-06-14T07:47:48",
+                "Timestamp": "2024-08-09T07:47:48",
                 "Account Currency": "GBP",
                 "Total Amount": "3035.83",
                 "Buy / Sell": "BUY",
@@ -165,10 +167,10 @@ def test_negative_balance_becomes_a_headline_plus_ledger_rows(tmp_path):
             "balance": "1000.00",
         },
         {
-            "date": "2024-06-14",
+            "date": "2024-08-09",
             "action": "BUY",
             "symbol": "GB00BP243M73",
-            "description": "UK T-Bill 15/07/24",
+            "description": "UK T-Bill 09/09/24",
             "amount": "-3035.83",
             "balance": "-2035.83",
         },
@@ -209,3 +211,79 @@ def test_a_ledger_row_with_fees_keeps_its_amount_whole():
             "balance": "-101.50",
         }
     ]
+
+
+def test_bills_rolled_from_freetrades_old_treasury_section_pass_the_balance_check(tmp_path):
+    """The export has the bills but not the money that paid for them; the engine
+    adds it, so the check passes and the report warns about the unseen income."""
+    import json
+    import os
+    import subprocess
+    import sys
+
+    from core import paths
+    from core.notices import build_notices
+
+    paths.ensure_dirs()
+
+    def cash(kind, timestamp, amount):
+        return {
+            "Title": kind,
+            "Type": kind,
+            "Timestamp": timestamp,
+            "Account Currency": "GBP",
+            "Total Amount": amount,
+        }
+
+    def bill(title, timestamp, isin, cost, face):
+        price = str(Decimal(cost) / Decimal(face))
+        return {
+            **cash("ORDER", timestamp, cost),
+            "Title": title,
+            "Buy / Sell": "BUY",
+            "Ticker": isin,
+            "ISIN": isin,
+            "Price per Share in Account Currency": price,
+            "Quantity": face,
+            "Instrument Currency": "GBP",
+            "Total Shares Amount": cost,
+            "Price per Share": price,
+        }
+
+    export = _freetrade_csv(
+        tmp_path / "freetrade.csv",
+        [
+            bill("UK T-Bill 27/08/24", "2024-07-26T08:17:39", "GB00BP24LW30", "1020.12", "1024.30"),
+            bill("UK T-Bill 12/08/24", "2024-07-12T07:42:00", "GB00BP24DZ03", "3047.95", "3060.07"),
+            bill("UK T-Bill 29/07/24", "2024-06-28T07:53:59", "GB00BP248T97", "1016.06", "1020.12"),
+            bill("UK T-Bill 15/07/24", "2024-06-14T07:47:48", "GB00BP243M73", "3035.83", "3047.95"),
+            cash("TOP_UP", "2023-09-14T18:06:03", "503.12"),
+        ],
+    )
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    job = {
+        "mode": "calculate",
+        "tax_year": 2024,
+        "files": {"freetrade": export},
+        "spin_offs": {},
+        "exchange_rates_file": str(tmp_path / "rates.csv"),
+        "isin_translation_file": str(tmp_path / "isin.csv"),
+        "work_dir": str(work_dir),
+        "pdf_path": None,
+        "balance_check": True,
+    }
+    job_path, result_path = tmp_path / "job.json", tmp_path / "result.json"
+    job_path.write_text(json.dumps(job))
+    subprocess.run(
+        [sys.executable, "-m", "engine.worker", str(job_path), str(result_path)],
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        capture_output=True,
+        timeout=180,
+        check=False,
+    )
+    result = json.loads(result_path.read_text())
+    assert result["ok"], result
+    notices = build_notices(result["bundle"]["warnings"], tax_year=2024)
+    (moved,) = [n for n in notices if n["key"] == "tbill_old_treasury_section"]
+    assert "[[£4,051.89]]" in moved["summary"]
