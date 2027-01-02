@@ -371,3 +371,32 @@ def test_tbill_and_data_notices():
     assert "pid_as_dividend__LAND" not in by_key
     fx = by_key["foreign_interest_withholding"]
     assert fx["kind"] == "info" and "[[£0.88]]" in fx["summary"]
+
+
+TREASURY_MOVE = (
+    "Freetrade exports omit the money moved into the GIA from its old Treasury section in "
+    "June and July 2024, so 2 payments were added to fund the Treasury bills bought with it: "
+    "3035.83 GBP on 2024-06-14, 1016.06 GBP on 2024-06-28. Bills held in that section are not "
+    "in the export, so any income from them is missing from this calculation."
+)
+
+
+def test_old_treasury_section_notice_names_the_money_and_the_missing_income():
+    (notice,) = build_notices([TREASURY_MOVE], tax_year=2024)
+    assert notice["key"] == "tbill_old_treasury_section"
+    assert notice["kind"] == "warning"
+    assert "[[£4,051.89]]" in notice["summary"]
+    assert notice["occurrences"] == [
+        "[[£3,035.83]] added on [[14 Jun 2024]]",
+        "[[£1,016.06]] added on [[28 Jun 2024]]",
+    ]
+    assert notice["raw"] == [TREASURY_MOVE]
+
+
+def test_old_treasury_section_notice_shows_only_in_the_years_it_affects():
+    def year(tax_year):
+        return build_notices([TREASURY_MOVE], tax_year=tax_year)[0]["tax_year"]
+
+    assert year(2023) == 2023
+    assert year(2024) == 2024
+    assert year(2025) == 2024
